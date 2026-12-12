@@ -1,0 +1,50 @@
+# Tag map for the simulated pump skid (see industrial_bridge/simulator.py).
+# Agents only ever see tag names, units and limits, never raw register addresses.
+
+device:
+  host: 127.0.0.1
+  port: 5020
+  device_id: 1
+
+# read_only: no writes at all. guarded: writes need propose_write then confirm_write.
+write_mode: guarded
+
+tags:
+  tank_level:
+    address: 0
+    scale: 0.1
+    unit: "%"
+    description: Feed tank level
+    alarm_low: 15
+
+  pump_running:
+    address: 1
+    type: bool
+    description: Transfer pump run command / status
+    writable: true
+    requires:
+      - "tank_level >= 10"      # dry-run protection: never start on an empty tank
+      - "motor_temp < 80"
+
+  pump_speed_sp:
+    address: 2
+    unit: "%"
+    description: Pump speed setpoint
+    writable: true
+    min: 0
+    max: 100
+    max_step: 20                # no more than 20% change per write
+
+  outlet_pressure:
+    address: 3
+    scale: 0.01
+    unit: bar
+    description: Pump outlet pressure
+    alarm_high: 6.0
+
+  motor_temp:
+    address: 4
+    scale: 0.1
+    unit: "°C"
+    description: Pump motor winding temperature
+    alarm_high: 80
