@@ -1,0 +1,177 @@
+"""The safety layer between an agent and the equipment.
+
+Reads are free. Writes are two-step: the agent proposes a change, the
+bridge checks it (write mode, writable tag, limits, rate of change,
+interlocks) and returns a proposal. Nothing touches the device until
+`confirm` is called with that proposal's id, which the agent should only
+do after a person has approved it. Every write is read back and every
+step is logged.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+
+from .registers import RegisterBank
+from .tags import Config, Tag
+
+PROPOSAL_TTL_S = 120
+
+
+class WriteRejected(RuntimeError):
+    pass
+
+
+@dataclass
+class Proposal:
+    id: str
+    tag: str
+    current: float | bool
+    proposed: float | bool
+    unit: str
+    reason: str
+    expires_at: float
+
+    def public(self) -> dict:
+        d = asdict(self)
+        d["expires_in_s"] = max(0, round(self.expires_at - time.monotonic()))
+        del d["expires_at"]
+        return d
+
+
+class Bridge:
+    def __init__(self, config: Config, bank: RegisterBank, audit_path: Path | None = None,
+                 clock=time.monotonic) -> None:
+        self.config, self.bank, self.clock = config, bank, clock
+        self.audit_path = audit_path
+        self._audit_mem: list[dict] = []
+        self._proposals: dict[str, Proposal] = {}
+
+    # ---- reads -------------------------------------------------------------
+
+    def list_tags(self) -> list[dict]:
+        return [t.describe() for t in self.config.tags.values()]
+
+    async def read(self, names: list[str] | None = None) -> dict[str, dict]:
+        out = {}
+        for name in names or list(self.config.tags):
+            tag = self._tag(name)
+            value = tag.decode(await self.bank.read(tag.address))
+            out[name] = {"value": value, "unit": tag.unit, "alarm": tag.alarm(value)}
+        return out
+
+    # ---- writes ------------------------------------------------------------
+
+    async def propose(self, name: str, value: float | bool, reason: str) -> Proposal:
+        try:
+            if not reason or not reason.strip():
+                raise WriteRejected("A reason is required for every write.")
+            if self.config.write_mode != "guarded":
+                raise WriteRejected("Bridge is read-only. Writes are disabled in config.")
+            tag = self._tag(name)
+            if not tag.writable:
+                raise WriteRejected(f"{name} is read-only.")
+            current = tag.decode(await self.bank.read(tag.address))
+            value = bool(value) if tag.type == "bool" else float(value)
+            self._check_limits(tag, current, value)
+            await self._check_interlocks(tag, value)
+            tag.encode(value)  # register-range check
+        except (WriteRejected, ValueError, KeyError) as e:
+            self._log("propose_rejected", tag=name, value=value, reason=reason, error=str(e))
+            raise WriteRejected(str(e)) from e
+
+        p = Proposal(secrets.token_hex(4), name, current, value, tag.unit, reason.strip(),
+                     self.clock() + PROPOSAL_TTL_S)
+        self._proposals[p.id] = p
+        self._log("proposed", **p.public())
+        return p
+
+    async def confirm(self, proposal_id: str, approved_by: str) -> dict:
+        p = self._proposals.pop(proposal_id, None)
+        if p is None:
+            raise WriteRejected("Unknown or already-used proposal id.")
+        if self.clock() > p.expires_at:
+            self._log("confirm_rejected", id=proposal_id, error="expired")
+            raise WriteRejected(
+                "Proposal expired. Propose again so it's checked against live values."
+            )
+        if not approved_by or not approved_by.strip():
+            raise WriteRejected("approved_by must name the person who approved this change.")
+
+        tag = self._tag(p.tag)
+        # Re-check against live values: the plant may have moved since the proposal.
+        current = tag.decode(await self.bank.read(tag.address))
+        try:
+            self._check_limits(tag, current, p.proposed)
+            await self._check_interlocks(tag, p.proposed)
+        except WriteRejected as e:
+            self._log("confirm_rejected", id=proposal_id, error=str(e))
+            raise
+
+        await self.bank.write(tag.address, tag.encode(p.proposed))
+        readback = tag.decode(await self.bank.read(tag.address))
+        if tag.type == "bool":
+            ok = readback == p.proposed
+        else:
+            ok = abs(readback - p.proposed) < tag.scale
+        self._log("written", id=p.id, tag=p.tag, before=current, after=readback,
+                  requested=p.proposed, verified=ok, approved_by=approved_by.strip(),
+                  reason=p.reason)
+        return {"tag": p.tag, "before": current, "after": readback, "unit": tag.unit,
+                "verified": ok}
+
+    # ---- audit -------------------------------------------------------------
+
+    def history(self, limit: int = 20) -> list[dict]:
+        if self.audit_path is None:
+            rows = self._audit_mem
+        elif self.audit_path.exists():
+            rows = [json.loads(x) for x in self.audit_path.read_text().splitlines() if x.strip()]
+        else:
+            rows = []
+        return rows[-limit:][::-1]
+
+    # ---- internals ---------------------------------------------------------
+
+    def _tag(self, name: str) -> Tag:
+        try:
+            return self.config.tags[name]
+        except KeyError:
+            raise KeyError(f"Unknown tag {name!r}") from None
+
+    @staticmethod
+    def _check_limits(tag: Tag, current, value) -> None:
+        if tag.type == "bool":
+            return
+        if tag.min is not None and value < tag.min:
+            raise WriteRejected(f"{tag.name}: {value:g} is below the minimum {tag.min:g}")
+        if tag.max is not None and value > tag.max:
+            raise WriteRejected(f"{tag.name}: {value:g} is above the maximum {tag.max:g}")
+        if tag.max_step is not None and abs(value - current) > tag.max_step:
+            raise WriteRejected(
+                f"{tag.name}: change of {abs(value - current):g}{tag.unit} exceeds the "
+                f"{tag.max_step:g}{tag.unit} step limit. Change it in smaller steps."
+            )
+
+    async def _check_interlocks(self, tag: Tag, value) -> None:
+        if tag.type == "bool" and not value:
+            return  # stopping is always allowed
+        live = await self.read([c.tag for c in tag.requires])
+        failed = [str(c) for c in tag.requires if not c.holds(float(live[c.tag]["value"]))]
+        if failed:
+            raise WriteRejected(f"Interlock: {tag.name} requires {', '.join(failed)}")
+
+    def _log(self, event: str, **data) -> None:
+        row = {"at": datetime.now().astimezone().isoformat(timespec="seconds"),
+               "event": event, **data}
+        if self.audit_path is None:
+            self._audit_mem.append(row)
+            return
+        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.audit_path.open("a") as f:
+            f.write(json.dumps(row, default=str) + "\n")
