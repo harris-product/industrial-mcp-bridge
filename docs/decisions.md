@@ -4,6 +4,10 @@ Newest first.
 
 ---
 
+### 006 · Refuse to start on a questionable tag map
+**Decision:** `load_config` validates the whole tag map (unknown keys, address range, duplicate addresses, type, `min` > `max`, non-positive `scale`/`max_step`, limits on bool tags, interlocks on unknown tags) and raises one error listing every problem.
+**Why:** The tag map is the safety boundary. A typo like `max_stp` or two tags on one register shouldn't quietly change what the agent can do, and an engineer onboarding an asset should fix everything in one pass rather than one crash at a time.
+
 ### 005 · Hand-written Modbus server for the simulator
 **Decision:** The simulator uses a ~40-line Modbus TCP server instead of pymodbus's server.
 **Why:** pymodbus's server and datastore APIs are mid-rewrite (several breaking changes across 3.x). The client side is stable, so the bridge still uses pymodbus to talk to real devices. Owning the tiny server keeps the demo working.
