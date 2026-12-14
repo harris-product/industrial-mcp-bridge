@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 
 from .bridge import Bridge, WriteRejected
 from .registers import ModbusTcpBank
-from .tags import load_config
+from .tags import ConfigError, load_config
 
 mcp = MCPServer(
     "industrial-bridge",
@@ -85,7 +85,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description="MCP bridge to Modbus equipment")
     p.add_argument("config", help="tag map YAML, e.g. config/pump_skid.yaml")
     args = p.parse_args()
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        raise SystemExit(str(e)) from None
     audit = Path(os.environ.get("BRIDGE_AUDIT_LOG", "audit.jsonl")).expanduser()
     _bridge = Bridge(cfg, ModbusTcpBank(cfg.host, cfg.port, cfg.device_id), audit)
     mcp.run()
