@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from industrial_bridge.bridge import Bridge, WriteRejected
+from industrial_bridge.bridge import Bridge, DeviceError, WriteRejected
 from industrial_bridge.registers import MemoryBank
 from industrial_bridge.tags import load_config
 
@@ -125,3 +125,65 @@ def test_audit_trail(tmp_path):
     events = [e["event"] for e in b.history()]
     assert events == ["written", "proposed", "propose_rejected"]
     assert b.history(1)[0]["approved_by"] == "Sam"
+
+
+class FlakyBank(MemoryBank):
+    """MemoryBank that can be told to fail reads or writes, like a dropped Modbus link."""
+
+    def __init__(self, values):
+        super().__init__(values)
+        self.fail_read = self.fail_write = False
+
+    async def read(self, address):
+        if self.fail_read:
+            raise ConnectionError("Could not reach the Modbus device")
+        return await super().read(address)
+
+    async def write(self, address, value):
+        if self.fail_write:
+            raise TimeoutError("no response from device")
+        await super().write(address, value)
+
+
+def make_flaky(tmp_path):
+    cfg = load_config(CONFIG)
+    bank = FlakyBank({0: 600, 1: 0, 2: 40, 3: 250, 4: 400})
+    return Bridge(cfg, bank, tmp_path / "audit.jsonl"), bank
+
+
+def test_propose_with_device_down_is_logged(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    bank.fail_read = True
+    with pytest.raises(DeviceError, match="Nothing was proposed"):
+        run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    assert b.history(1)[0]["event"] == "propose_failed"
+
+
+def test_failed_write_is_audited_with_approver(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    p = run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    bank.fail_write = True
+    with pytest.raises(DeviceError, match="may or may not have reached"):
+        run(b.confirm(p.id, "Sam"))
+    last = b.history(1)[0]
+    assert last["event"] == "write_failed"
+    assert (last["approved_by"], last["requested"], last["before"]) == ("Sam", 50, 40)
+
+
+def test_failed_recheck_writes_nothing(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    p = run(b.propose("pump_speed_sp", 50, "test"))
+    bank.fail_read = True
+    with pytest.raises(DeviceError, match="Nothing was written"):
+        run(b.confirm(p.id, "Sam"))
+    assert bank.writes == []
+    assert b.history(1)[0]["event"] == "confirm_failed"
+
+
+def test_missing_approver_does_not_burn_the_proposal():
+    b, bank, _ = make()
+    p = run(b.propose("pump_speed_sp", 50, "test"))
+    with pytest.raises(WriteRejected, match="approved_by"):
+        run(b.confirm(p.id, " "))
+    assert run(b.confirm(p.id, "Sam"))["verified"] is True
+    assert bank.writes == [(2, 50)]
