@@ -16,7 +16,7 @@ person approves in chat
 agent ──confirm_write(id, approved_by)──────► bridge re-checks live values ─► write ─► read back ─► log
 ```
 
-Every proposal, rejection and write lands in an append-only audit log with the reason and the approver's name.
+Every proposal, rejection and write lands in an append-only audit log with the reason and the approver's name. So do device failures: if the link drops mid-write, the log still shows who approved what, and the agent is told the outcome is unknown and to read the tag before trying again.
 
 ## Tools
 
@@ -49,7 +49,7 @@ This doesn't replace the plant's own safety systems (PLC logic, safety instrumen
 git clone https://github.com/harris-product/industrial-mcp-bridge
 cd industrial-mcp-bridge
 pip install -e ".[dev]"
-pytest                                   # 34 tests, including Modbus TCP end to end
+pytest                                   # 38 tests, including Modbus TCP end to end
 pump-skid-sim --port 5020                # terminal 1: simulated equipment
 industrial-bridge config/pump_skid.yaml  # terminal 2: MCP server over stdio
 ```

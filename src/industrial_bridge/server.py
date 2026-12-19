@@ -12,7 +12,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from .bridge import Bridge, WriteRejected
+from .bridge import Bridge, DeviceError, WriteRejected
 from .registers import ModbusTcpBank
 from .tags import ConfigError, load_config
 
@@ -60,6 +60,8 @@ async def propose_write(tag: str, value: float, reason: str) -> dict:
                 "next": "Show this to the person and wait for explicit approval."}
     except WriteRejected as e:
         return {"ok": False, "rejected": True, "error": str(e)}
+    except DeviceError as e:
+        return {"ok": False, "device_error": True, "error": str(e)}
 
 
 @mcp.tool()
@@ -70,8 +72,8 @@ async def confirm_write(proposal_id: str, approved_by: str) -> dict:
         return {"ok": True, "result": await _b().confirm(proposal_id, approved_by)}
     except WriteRejected as e:
         return {"ok": False, "rejected": True, "error": str(e)}
-    except (OSError, ConnectionError) as e:
-        return {"ok": False, "error": str(e)}
+    except DeviceError as e:
+        return {"ok": False, "device_error": True, "error": str(e)}
 
 
 @mcp.tool()

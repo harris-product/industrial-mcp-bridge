@@ -27,6 +27,13 @@ class WriteRejected(RuntimeError):
     pass
 
 
+class DeviceError(RuntimeError):
+    """The device couldn't be reached or refused a request. Always logged to the audit trail."""
+
+
+_DEVICE_ERRORS = (OSError, ConnectionError, TimeoutError)
+
+
 @dataclass
 class Proposal:
     id: str
@@ -84,6 +91,12 @@ class Bridge:
         except (WriteRejected, ValueError, KeyError) as e:
             self._log("propose_rejected", tag=name, value=value, reason=reason, error=str(e))
             raise WriteRejected(str(e)) from e
+        except _DEVICE_ERRORS as e:
+            self._log("propose_failed", tag=name, value=value, reason=reason, error=str(e))
+            raise DeviceError(
+                f"Couldn't read live values from the device ({e}). Nothing was proposed or "
+                "written. Check the connection and propose again."
+            ) from e
 
         p = Proposal(secrets.token_hex(4), name, current, value, tag.unit, reason.strip(),
                      self.clock() + PROPOSAL_TTL_S)
@@ -92,6 +105,10 @@ class Bridge:
         return p
 
     async def confirm(self, proposal_id: str, approved_by: str) -> dict:
+        # Check the approver before consuming the proposal, so a missing name
+        # doesn't burn an otherwise valid approval.
+        if not approved_by or not approved_by.strip():
+            raise WriteRejected("approved_by must name the person who approved this change.")
         p = self._proposals.pop(proposal_id, None)
         if p is None:
             raise WriteRejected("Unknown or already-used proposal id.")
@@ -100,27 +117,53 @@ class Bridge:
             raise WriteRejected(
                 "Proposal expired. Propose again so it's checked against live values."
             )
-        if not approved_by or not approved_by.strip():
-            raise WriteRejected("approved_by must name the person who approved this change.")
+        approved_by = approved_by.strip()
 
         tag = self._tag(p.tag)
         # Re-check against live values: the plant may have moved since the proposal.
-        current = tag.decode(await self.bank.read(tag.address))
         try:
+            current = tag.decode(await self.bank.read(tag.address))
             self._check_limits(tag, current, p.proposed)
             await self._check_interlocks(tag, p.proposed)
         except WriteRejected as e:
             self._log("confirm_rejected", id=proposal_id, error=str(e))
             raise
+        except _DEVICE_ERRORS as e:
+            self._log("confirm_failed", id=p.id, tag=p.tag, requested=p.proposed,
+                      approved_by=approved_by, stage="recheck", error=str(e))
+            raise DeviceError(
+                f"Couldn't re-check live values ({e}). Nothing was written. "
+                "Propose again once the device is reachable."
+            ) from e
 
-        await self.bank.write(tag.address, tag.encode(p.proposed))
-        readback = tag.decode(await self.bank.read(tag.address))
+        try:
+            await self.bank.write(tag.address, tag.encode(p.proposed))
+        except _DEVICE_ERRORS as e:
+            # A Modbus write can time out after the device has applied it, so
+            # the outcome is unknown, not "not written".
+            self._log("write_failed", id=p.id, tag=p.tag, before=current,
+                      requested=p.proposed, approved_by=approved_by, reason=p.reason,
+                      error=str(e))
+            raise DeviceError(
+                f"Write to {p.tag} failed ({e}). It may or may not have reached the device. "
+                f"Read {p.tag} with read_tags before proposing anything else."
+            ) from e
+        try:
+            readback = tag.decode(await self.bank.read(tag.address))
+        except _DEVICE_ERRORS as e:
+            self._log("written", id=p.id, tag=p.tag, before=current, after=None,
+                      requested=p.proposed, verified=False, approved_by=approved_by,
+                      reason=p.reason, error=f"read-back failed: {e}")
+            raise DeviceError(
+                f"Wrote {p.tag} but couldn't read it back ({e}), so the change is unverified. "
+                f"Read {p.tag} with read_tags to confirm."
+            ) from e
         if tag.type == "bool":
             ok = readback == p.proposed
         else:
             ok = abs(readback - p.proposed) < tag.scale
         self._log("written", id=p.id, tag=p.tag, before=current, after=readback,
-                  requested=p.proposed, verified=ok, approved_by=approved_by.strip(),
+                  requested=p.proposed, verified=ok, approved_by=approved_by,
                   reason=p.reason)
         return {"tag": p.tag, "before": current, "after": readback, "unit": tag.unit,
                 "verified": ok}
