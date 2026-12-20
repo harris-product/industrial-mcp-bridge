@@ -4,6 +4,10 @@ Newest first.
 
 ---
 
+### 007 · A failed write is "unknown", not "not written"
+**Decision:** Device errors on the write path are logged (`propose_failed`, `confirm_failed`, `write_failed`) with the approver and requested value, and returned to the agent as a distinct `device_error`. A failed write tells the agent the change may or may not have applied and to read the tag before proposing again. pymodbus exceptions are converted to `OSError` at the client so nothing slips past as an unhandled error.
+**Why:** A Modbus write can time out after the device has already applied it. Treating that as "nothing happened" invites a blind retry, and an approved change with no audit row breaks the "who changed what" promise exactly when it matters most.
+
 ### 006 · Refuse to start on a questionable tag map
 **Decision:** `load_config` validates the whole tag map (unknown keys, address range, duplicate addresses, type, `min` > `max`, non-positive `scale`/`max_step`, limits on bool tags, interlocks on unknown tags) and raises one error listing every problem.
 **Why:** The tag map is the safety boundary. A typo like `max_stp` or two tags on one register shouldn't quietly change what the agent can do, and an engineer onboarding an asset should fix everything in one pass rather than one crash at a time.
