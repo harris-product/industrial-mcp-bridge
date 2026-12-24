@@ -36,6 +36,7 @@ Every proposal, rejection and write lands in an append-only audit log with the r
 | **Read-only by default** | `write_mode: read_only` disables every write; `guarded` enables the two-step path |
 | **Explicit allow-list** | Only tags marked `writable: true` can change; everything else is read-only |
 | **Limits** | `pump_speed_sp` must stay 0–100% |
+| **Exact values** | On/off tags take only 1 or 0; numbers are rounded to the register's resolution before checks, so the proposal shows what will really be written |
 | **Rate of change** | No more than a 20% speed change per write |
 | **Interlocks** | The pump can't start unless `tank_level >= 10` and `motor_temp < 80`; stopping is always allowed |
 | **Human in the loop** | Writes need a proposal id plus `approved_by`; proposals expire after 2 minutes and are single-use |
@@ -49,7 +50,7 @@ This doesn't replace the plant's own safety systems (PLC logic, safety instrumen
 git clone https://github.com/harris-product/industrial-mcp-bridge
 cd industrial-mcp-bridge
 pip install -e ".[dev]"
-pytest                                   # 38 tests, including Modbus TCP end to end
+pytest                                   # 51 tests, including Modbus TCP end to end
 pump-skid-sim --port 5020                # terminal 1: simulated equipment
 industrial-bridge config/pump_skid.yaml  # terminal 2: MCP server over stdio
 ```

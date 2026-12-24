@@ -54,7 +54,8 @@ async def read_tags(names: list[str] | None = None) -> dict:
 @mcp.tool()
 async def propose_write(tag: str, value: float, reason: str) -> dict:
     """Check a proposed change without applying it. Returns a proposal id that
-    expires in 2 minutes. For on/off tags use 1 or 0."""
+    expires in 2 minutes. For on/off tags use exactly 1 or 0. Numbers are rounded to
+    the register's resolution, and the proposal shows the value that will be written."""
     try:
         return {"ok": True, "proposal": (await _b().propose(tag, value, reason)).public(),
                 "next": "Show this to the person and wait for explicit approval."}

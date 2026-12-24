@@ -4,6 +4,10 @@ Newest first.
 
 ---
 
+### 008 · Propose the value the device will actually get
+**Decision:** `propose_write` accepts only 0 or 1 (or true/false) for on/off tags, rejects NaN, infinity and non-numbers, and rounds numeric values to the register's resolution before limits, step limits and interlocks are checked. The proposal carries the rounded value.
+**Why:** `bool(0.5)` is True, so a stray value could start a pump. And a register with 1% resolution can't hold 55.4%: showing the approver 55.4 and writing 55 breaks the promise that the bridge, not the agent, tells the person the real numbers. Checking limits on the rounded value also stops 100.6 slipping past a 100 maximum and being written as 101.
+
 ### 007 · A failed write is "unknown", not "not written"
 **Decision:** Device errors on the write path are logged (`propose_failed`, `confirm_failed`, `write_failed`) with the approver and requested value, and returned to the agent as a distinct `device_error`. A failed write tells the agent the change may or may not have applied and to read the tag before proposing again. pymodbus exceptions are converted to `OSError` at the client so nothing slips past as an unhandled error.
 **Why:** A Modbus write can time out after the device has already applied it. Treating that as "nothing happened" invites a blind retry, and an approved change with no audit row breaks the "who changed what" promise exactly when it matters most.

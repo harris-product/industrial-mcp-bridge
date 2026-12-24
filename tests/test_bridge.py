@@ -187,3 +187,46 @@ def test_missing_approver_does_not_burn_the_proposal():
         run(b.confirm(p.id, " "))
     assert run(b.confirm(p.id, "Sam"))["verified"] is True
     assert bank.writes == [(2, 50)]
+
+
+@pytest.mark.parametrize("value", [0.5, 2, -1, "on"])
+def test_on_off_tag_takes_only_0_or_1(value):
+    """bool(0.5) is True: a stray value must not start the pump."""
+    b, bank, _ = make()
+    with pytest.raises(WriteRejected, match="use 1 \\(on\\) or 0 \\(off\\)"):
+        run(b.propose("pump_running", value, "Start transfer"))
+    assert bank.writes == []
+    assert b.history(1)[0]["event"] == "propose_rejected"
+
+
+@pytest.mark.parametrize("value", [1, 1.0, True])
+def test_on_off_tag_accepts_1_and_true(value):
+    b, _, _ = make()
+    assert run(b.propose("pump_running", value, "Start transfer")).proposed is True
+
+
+@pytest.mark.parametrize("value,msg", [(float("nan"), "not a usable value"),
+                                       (float("inf"), "not a usable value"),
+                                       ("fast", "not a number"),
+                                       (True, "not true/false")])
+def test_numeric_tag_rejects_non_numbers(value, msg):
+    b, _, _ = make()
+    with pytest.raises(WriteRejected, match=msg):
+        run(b.propose("pump_speed_sp", value, "test"))
+
+
+def test_proposal_shows_the_value_the_register_can_hold():
+    """pump_speed_sp has whole-percent resolution: the approver sees 55, not 55.4."""
+    b, bank, _ = make()
+    p = run(b.propose("pump_speed_sp", 55.4, "Increase transfer rate"))
+    assert p.proposed == 55
+    run(b.confirm(p.id, "Sam"))
+    assert bank.writes == [(2, 55)]
+
+
+def test_limits_apply_to_the_rounded_value():
+    """100.6 rounds to 101 on a whole-percent register, which is above the maximum."""
+    b, _, _ = make(speed=90)
+    with pytest.raises(WriteRejected, match="maximum"):
+        run(b.propose("pump_speed_sp", 100.6, "test"))
+    assert run(b.propose("pump_speed_sp", 100.4, "test")).proposed == 100
