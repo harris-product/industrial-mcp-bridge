@@ -11,6 +11,7 @@ step is logged.
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import time
 from dataclasses import asdict, dataclass
@@ -83,8 +84,8 @@ class Bridge:
             tag = self._tag(name)
             if not tag.writable:
                 raise WriteRejected(f"{name} is read-only.")
+            value = self._normalise(tag, value)
             current = tag.decode(await self.bank.read(tag.address))
-            value = bool(value) if tag.type == "bool" else float(value)
             self._check_limits(tag, current, value)
             await self._check_interlocks(tag, value)
             tag.encode(value)  # register-range check
@@ -186,6 +187,32 @@ class Bridge:
             return self.config.tags[name]
         except KeyError:
             raise KeyError(f"Unknown tag {name!r}") from None
+
+    @staticmethod
+    def _normalise(tag: Tag, value) -> float | bool:
+        """Turn the agent's value into exactly what would be written, or refuse it.
+
+        On/off tags take only 0 or 1: `bool(0.5)` is True, and a stray 0.5 must
+        not start a pump. Numeric values must be finite and are rounded to the
+        register's resolution, so the proposal (and the approver) sees the value
+        that will actually reach the device, not one it can't hold.
+        """
+        if tag.type == "bool":
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)) and value in (0, 1):
+                return bool(value)
+            raise WriteRejected(f"{tag.name} is on/off: use 1 (on) or 0 (off), not {value!r}.")
+        if isinstance(value, bool):
+            raise WriteRejected(f"{tag.name} takes a number in {tag.unit or 'its units'}, "
+                                "not true/false.")
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise WriteRejected(f"{tag.name}: {value!r} is not a number.") from None
+        if not math.isfinite(value):
+            raise WriteRejected(f"{tag.name}: {value} is not a usable value.")
+        return round(round(value / tag.scale) * tag.scale, 6)
 
     @staticmethod
     def _check_limits(tag: Tag, current, value) -> None:
