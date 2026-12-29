@@ -32,6 +32,10 @@ class DeviceError(RuntimeError):
     """The device couldn't be reached or refused a request. Always logged to the audit trail."""
 
 
+class AuditError(RuntimeError):
+    """The audit log couldn't be written. No audit, no write: the device is left alone."""
+
+
 _DEVICE_ERRORS = (OSError, ConnectionError, TimeoutError)
 
 
@@ -101,8 +105,8 @@ class Bridge:
 
         p = Proposal(secrets.token_hex(4), name, current, value, tag.unit, reason.strip(),
                      self.clock() + PROPOSAL_TTL_S)
+        self._log("proposed", **p.public())  # an unlogged proposal is never stored
         self._proposals[p.id] = p
-        self._log("proposed", **p.public())
         return p
 
     async def confirm(self, proposal_id: str, approved_by: str) -> dict:
@@ -137,6 +141,11 @@ class Bridge:
                 "Propose again once the device is reachable."
             ) from e
 
+        # Record the approval before touching the device. If the log can't be
+        # written, nothing is: a change with no trail breaks "who changed what",
+        # and the row still stands if the process dies mid-write.
+        self._log("approved", id=p.id, tag=p.tag, before=current, requested=p.proposed,
+                  approved_by=approved_by, reason=p.reason)
         try:
             await self.bank.write(tag.address, tag.encode(p.proposed))
         except _DEVICE_ERRORS as e:
@@ -152,22 +161,26 @@ class Bridge:
         try:
             readback = tag.decode(await self.bank.read(tag.address))
         except _DEVICE_ERRORS as e:
-            self._log("written", id=p.id, tag=p.tag, before=current, after=None,
-                      requested=p.proposed, verified=False, approved_by=approved_by,
-                      reason=p.reason, error=f"read-back failed: {e}")
+            note = self._log_after_write(
+                id=p.id, tag=p.tag, before=current, after=None, requested=p.proposed,
+                verified=False, approved_by=approved_by, reason=p.reason,
+                error=f"read-back failed: {e}")
             raise DeviceError(
                 f"Wrote {p.tag} but couldn't read it back ({e}), so the change is unverified. "
-                f"Read {p.tag} with read_tags to confirm."
+                f"Read {p.tag} with read_tags to confirm." + (f" {note}" if note else "")
             ) from e
         if tag.type == "bool":
             ok = readback == p.proposed
         else:
             ok = abs(readback - p.proposed) < tag.scale
-        self._log("written", id=p.id, tag=p.tag, before=current, after=readback,
-                  requested=p.proposed, verified=ok, approved_by=approved_by,
-                  reason=p.reason)
-        return {"tag": p.tag, "before": current, "after": readback, "unit": tag.unit,
-                "verified": ok}
+        note = self._log_after_write(id=p.id, tag=p.tag, before=current, after=readback,
+                                     requested=p.proposed, verified=ok,
+                                     approved_by=approved_by, reason=p.reason)
+        result = {"tag": p.tag, "before": current, "after": readback, "unit": tag.unit,
+                  "verified": ok}
+        if note:
+            result["audit_warning"] = note
+        return result
 
     # ---- audit -------------------------------------------------------------
 
@@ -239,6 +252,29 @@ class Bridge:
     def _log(self, event: str, **data) -> None:
         row = {"at": datetime.now().astimezone().isoformat(timespec="seconds"),
                "event": event, **data}
+        try:
+            self._append(row)
+        except OSError as e:
+            raise AuditError(
+                f"Couldn't write the audit log ({e}). Nothing was written to the device. "
+                "Ask someone to fix the log (disk space, permissions, BRIDGE_AUDIT_LOG path), "
+                "then propose again."
+            ) from e
+
+    def _log_after_write(self, **data) -> str | None:
+        """Log the outcome of a write that has already happened.
+
+        The device has changed, so a logging failure here must not hide that from
+        the agent. The `approved` row is already in the log; return a warning instead.
+        """
+        try:
+            self._log("written", **data)
+        except AuditError as e:
+            return (f"The change was applied but its outcome couldn't be logged ({e.__cause__}). "
+                    "The approval is in the audit log; tell the person the log needs fixing.")
+        return None
+
+    def _append(self, row: dict) -> None:
         if self.audit_path is None:
             self._audit_mem.append(row)
             return

@@ -4,6 +4,10 @@ Newest first.
 
 ---
 
+### 009 · No audit, no write
+**Decision:** `confirm_write` logs an `approved` row (approver, before, requested, reason) before writing to the device. If any audit row can't be written, the bridge refuses with an `audit_error` and leaves the device alone; a proposal that couldn't be logged is never stored, so it can't be confirmed. If the write has already happened and only its `written` row fails, the result is still returned, with an `audit_warning`.
+**Why:** The audit log was the one part of the write path with no failure handling. A full disk could crash `confirm_write` after the device had changed, so the agent saw an error for a change that went through, and nothing recorded who approved it. Logging the approval first also means a crash mid-write still leaves the approver on record. Hiding a change that did apply would be worse than an incomplete log, hence the warning rather than an error after the write.
+
 ### 008 · Propose the value the device will actually get
 **Decision:** `propose_write` accepts only 0 or 1 (or true/false) for on/off tags, rejects NaN, infinity and non-numbers, and rounds numeric values to the register's resolution before limits, step limits and interlocks are checked. The proposal carries the rounded value.
 **Why:** `bool(0.5)` is True, so a stray value could start a pump. And a register with 1% resolution can't hold 55.4%: showing the approver 55.4 and writing 55 breaks the promise that the bridge, not the agent, tells the person the real numbers. Checking limits on the rounded value also stops 100.6 slipping past a 100 maximum and being written as 101.

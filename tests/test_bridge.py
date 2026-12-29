@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from industrial_bridge.bridge import Bridge, DeviceError, WriteRejected
+from industrial_bridge.bridge import AuditError, Bridge, DeviceError, WriteRejected
 from industrial_bridge.registers import MemoryBank
 from industrial_bridge.tags import load_config
 
@@ -123,8 +123,9 @@ def test_audit_trail(tmp_path):
     p = run(b.propose("pump_speed_sp", 50, "ok"))
     run(b.confirm(p.id, "Sam"))
     events = [e["event"] for e in b.history()]
-    assert events == ["written", "proposed", "propose_rejected"]
+    assert events == ["written", "approved", "proposed", "propose_rejected"]
     assert b.history(1)[0]["approved_by"] == "Sam"
+    assert b.history(2)[1]["approved_by"] == "Sam"
 
 
 class FlakyBank(MemoryBank):
@@ -230,3 +231,60 @@ def test_limits_apply_to_the_rounded_value():
     with pytest.raises(WriteRejected, match="maximum"):
         run(b.propose("pump_speed_sp", 100.6, "test"))
     assert run(b.propose("pump_speed_sp", 100.4, "test")).proposed == 100
+
+
+def break_audit_log(path: Path) -> None:
+    """Make further appends fail with an OSError, like a full disk or a bad mount."""
+    path.unlink(missing_ok=True)
+    path.mkdir()
+
+
+def test_no_audit_no_write(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    p = run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    break_audit_log(tmp_path / "audit.jsonl")
+    with pytest.raises(AuditError, match="Nothing was written to the device"):
+        run(b.confirm(p.id, "Sam"))
+    assert bank.writes == []
+
+
+def test_unlogged_proposal_cannot_be_confirmed(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    break_audit_log(tmp_path / "audit.jsonl")
+    with pytest.raises(AuditError, match="audit log"):
+        run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    assert b._proposals == {}
+
+
+def test_approval_is_logged_before_the_device_is_touched(tmp_path):
+    """If the bridge dies mid-write, the trail still shows who approved what."""
+    b, bank = make_flaky(tmp_path)
+    p = run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    seen = []
+
+    async def write(address, value):
+        seen.append(b.history(1)[0])
+        raise TimeoutError("no response from device")
+
+    bank.write = write
+    with pytest.raises(DeviceError):
+        run(b.confirm(p.id, "Sam"))
+    assert seen[0]["event"] == "approved"
+    assert (seen[0]["approved_by"], seen[0]["requested"]) == ("Sam", 50)
+
+
+def test_applied_write_is_reported_even_if_its_outcome_cant_be_logged(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    p = run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    append = b._append
+
+    def append_failing_on_written(row):
+        if row["event"] == "written":
+            raise OSError(28, "No space left on device")
+        append(row)
+
+    b._append = append_failing_on_written
+    r = run(b.confirm(p.id, "Sam"))
+    assert (r["after"], r["verified"]) == (50, True)
+    assert "couldn't be logged" in r["audit_warning"]
+    assert b.history(1)[0]["event"] == "approved"

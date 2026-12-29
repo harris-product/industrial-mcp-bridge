@@ -16,7 +16,7 @@ person approves in chat
 agent ──confirm_write(id, approved_by)──────► bridge re-checks live values ─► write ─► read back ─► log
 ```
 
-Every proposal, rejection and write lands in an append-only audit log with the reason and the approver's name. So do device failures: if the link drops mid-write, the log still shows who approved what, and the agent is told the outcome is unknown and to read the tag before trying again.
+Every proposal, rejection and write lands in an append-only audit log with the reason and the approver's name. So do device failures: if the link drops mid-write, the log still shows who approved what, and the agent is told the outcome is unknown and to read the tag before trying again. The approval is logged before the device is touched, and if the log can't be written (full disk, bad path), nothing is written to the device either.
 
 ## Tools
 
@@ -41,6 +41,7 @@ Every proposal, rejection and write lands in an append-only audit log with the r
 | **Interlocks** | The pump can't start unless `tank_level >= 10` and `motor_temp < 80`; stopping is always allowed |
 | **Human in the loop** | Writes need a proposal id plus `approved_by`; proposals expire after 2 minutes and are single-use |
 | **Re-check at approval** | If the tank drains while the person is deciding, the start is refused |
+| **No audit, no write** | If the audit log can't be written, proposals and writes are refused and the device is left alone |
 
 This doesn't replace the plant's own safety systems (PLC logic, safety instrumented systems, hardwired trips). It's an extra layer so an agent can't become the weakest link.
 
@@ -50,7 +51,7 @@ This doesn't replace the plant's own safety systems (PLC logic, safety instrumen
 git clone https://github.com/harris-product/industrial-mcp-bridge
 cd industrial-mcp-bridge
 pip install -e ".[dev]"
-pytest                                   # 51 tests, including Modbus TCP end to end
+pytest                                   # 55 tests, including Modbus TCP end to end
 pump-skid-sim --port 5020                # terminal 1: simulated equipment
 industrial-bridge config/pump_skid.yaml  # terminal 2: MCP server over stdio
 ```
