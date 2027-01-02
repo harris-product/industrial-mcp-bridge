@@ -185,10 +185,26 @@ class Bridge:
     # ---- audit -------------------------------------------------------------
 
     def history(self, limit: int = 20) -> list[dict]:
+        """Recent audit rows, newest first.
+
+        A row that can't be parsed (e.g. a line torn by a crash or full disk
+        mid-append) is returned as an `unreadable_row` entry with its line number,
+        rather than failing the whole read or being silently dropped.
+        """
         if self.audit_path is None:
             rows = self._audit_mem
         elif self.audit_path.exists():
-            rows = [json.loads(x) for x in self.audit_path.read_text().splitlines() if x.strip()]
+            rows = []
+            for n, line in enumerate(self.audit_path.read_text().splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    row = None
+                if not isinstance(row, dict):
+                    row = {"event": "unreadable_row", "line": n, "raw": line[:200]}
+                rows.append(row)
         else:
             rows = []
         return rows[-limit:][::-1]
@@ -279,5 +295,14 @@ class Bridge:
             self._audit_mem.append(row)
             return
         self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.audit_path.open("a") as f:
-            f.write(json.dumps(row, default=str) + "\n")
+        line = json.dumps(row, default=str) + "\n"
+        with self.audit_path.open("ab") as f:
+            # If a previous append was cut short (crash, full disk), the file
+            # ends mid-row. Start on a fresh line so this row isn't glued onto
+            # the torn one and lost with it.
+            if f.tell() > 0:
+                with self.audit_path.open("rb") as r:
+                    r.seek(-1, 2)
+                    if r.read(1) != b"\n":
+                        line = "\n" + line
+            f.write(line.encode())

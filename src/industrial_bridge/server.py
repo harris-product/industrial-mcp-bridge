@@ -83,8 +83,13 @@ async def confirm_write(proposal_id: str, approved_by: str) -> dict:
 
 @mcp.tool()
 async def get_audit(limit: int = 20) -> dict:
-    """Recent proposals, rejections and writes, newest first."""
-    return {"ok": True, "events": _b().history(max(1, min(limit, 200)))}
+    """Recent proposals, rejections and writes, newest first. A damaged line in the log
+    shows up as an `unreadable_row` event with its line number."""
+    try:
+        return {"ok": True, "events": _b().history(max(1, min(limit, 200)))}
+    except (OSError, UnicodeDecodeError) as e:
+        return {"ok": False, "error": f"Couldn't read the audit log ({e}). Ask someone to "
+                "check the BRIDGE_AUDIT_LOG file."}
 
 
 def main() -> None:

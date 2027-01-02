@@ -42,6 +42,7 @@ Every proposal, rejection and write lands in an append-only audit log with the r
 | **Human in the loop** | Writes need a proposal id plus `approved_by`; proposals expire after 2 minutes and are single-use |
 | **Re-check at approval** | If the tank drains while the person is deciding, the start is refused |
 | **No audit, no write** | If the audit log can't be written, proposals and writes are refused and the device is left alone |
+| **Crash-tolerant log** | A row torn by a crash or full disk never swallows the next one, and `get_audit` flags it as `unreadable_row` instead of failing |
 
 This doesn't replace the plant's own safety systems (PLC logic, safety instrumented systems, hardwired trips). It's an extra layer so an agent can't become the weakest link.
 
@@ -51,7 +52,7 @@ This doesn't replace the plant's own safety systems (PLC logic, safety instrumen
 git clone https://github.com/harris-product/industrial-mcp-bridge
 cd industrial-mcp-bridge
 pip install -e ".[dev]"
-pytest                                   # 55 tests, including Modbus TCP end to end
+pytest                                   # 57 tests, including Modbus TCP end to end
 pump-skid-sim --port 5020                # terminal 1: simulated equipment
 industrial-bridge config/pump_skid.yaml  # terminal 2: MCP server over stdio
 ```
