@@ -4,6 +4,10 @@ Newest first.
 
 ---
 
+### 010 · A torn audit line never takes the next row with it
+**Decision:** Before appending, the bridge checks whether the log ends mid-row and, if so, starts the new row on a fresh line. `get_audit` returns any line it can't parse as an `unreadable_row` event with its line number and the first 200 characters, and a log it can't read at all comes back as an error rather than an exception.
+**Why:** 009 makes the bridge refuse writes when the log fails, but a crash or full disk can still leave half a row with no newline. The next append was glued onto it, so the very `approved` row that 009 relies on became unparseable, and one bad line made `get_audit` raise for the whole log. Flagging damaged lines, rather than skipping them, keeps a gap in the trail visible to whoever reviews it.
+
 ### 009 · No audit, no write
 **Decision:** `confirm_write` logs an `approved` row (approver, before, requested, reason) before writing to the device. If any audit row can't be written, the bridge refuses with an `audit_error` and leaves the device alone; a proposal that couldn't be logged is never stored, so it can't be confirmed. If the write has already happened and only its `written` row fails, the result is still returned, with an `audit_warning`.
 **Why:** The audit log was the one part of the write path with no failure handling. A full disk could crash `confirm_write` after the device had changed, so the agent saw an error for a change that went through, and nothing recorded who approved it. Logging the approval first also means a crash mid-write still leaves the approver on record. Hiding a change that did apply would be worse than an incomplete log, hence the warning rather than an error after the write.

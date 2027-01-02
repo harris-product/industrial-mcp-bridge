@@ -288,3 +288,25 @@ def test_applied_write_is_reported_even_if_its_outcome_cant_be_logged(tmp_path):
     assert (r["after"], r["verified"]) == (50, True)
     assert "couldn't be logged" in r["audit_warning"]
     assert b.history(1)[0]["event"] == "approved"
+
+
+def test_row_after_a_torn_line_is_not_lost(tmp_path):
+    """A crash mid-append leaves a half row with no newline. The next row must
+    start on its own line, or the approval it records is unreadable too."""
+    b, bank = make_flaky(tmp_path)
+    log = tmp_path / "audit.jsonl"
+    log.write_text('{"at": "2027-01-01T03:00:00+00:00", "event": "appro')
+    p = run(b.propose("pump_speed_sp", 50, "Increase transfer rate"))
+    run(b.confirm(p.id, "Sam"))
+    rows = b.history()
+    assert [r["event"] for r in rows] == ["written", "approved", "proposed", "unreadable_row"]
+    assert rows[1]["approved_by"] == "Sam"
+    assert rows[3]["line"] == 1 and rows[3]["raw"].startswith('{"at"')
+
+
+def test_history_survives_a_damaged_log(tmp_path):
+    b, bank = make_flaky(tmp_path)
+    log = tmp_path / "audit.jsonl"
+    log.write_text('{"event": "proposed"}\nnot json\n[1, 2]\n\n{"event": "written"}\n')
+    assert [(r["event"], r.get("line")) for r in b.history()] == [
+        ("written", None), ("unreadable_row", 3), ("unreadable_row", 2), ("proposed", None)]
